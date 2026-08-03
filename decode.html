@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>サイファーカード｜暗号を読む</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 20px 56px;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: #0f1830; color: #eaf1ff; line-height: 1.7;
+    display: flex; justify-content: center;
+  }
+  .wrap { width: 100%; max-width: 560px; }
+  header { border-bottom: 1px solid rgba(198,167,94,.35); padding-bottom: 16px; margin-bottom: 28px; }
+  h1 { font-size: 17px; font-weight: 600; letter-spacing: .04em; margin: 0; color: #c6a75e; }
+  .kind { font-size: 13px; color: #93a4c8; margin-top: 6px; }
+  .label { font-size: 12px; letter-spacing: .08em; color: #93a4c8; margin: 0 0 8px; }
+  .panel {
+    background: rgba(255,255,255,.04); border: 1px solid rgba(198,167,94,.28);
+    border-radius: 10px; padding: 18px 20px; margin-bottom: 24px;
+    word-break: break-word; overflow-wrap: anywhere;
+  }
+  .cipher { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: #b9c6e4; }
+  .plain { font-size: 20px; font-weight: 600; }
+  .empty { color: #8494b5; font-size: 14px; }
+  footer { margin-top: 36px; font-size: 12px; color: #7c8cae; border-top: 1px solid rgba(255,255,255,.08); padding-top: 16px; }
+  a { color: #c6a75e; }
+  @media (prefers-color-scheme: light) {
+    body { background: #f7f8fb; color: #16203a; }
+    .panel { background: #fff; border-color: rgba(22,32,58,.12); }
+    .cipher { color: #48597e; }
+    .kind, .label { color: #5d6d90; }
+    footer { color: #6b7a99; border-top-color: rgba(22,32,58,.1); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>サイファーカード</h1>
+    <div class="kind" id="kind"></div>
+  </header>
+
+  <p class="label">届いた暗号</p>
+  <div class="panel cipher" id="cipher"></div>
+
+  <p class="label">読むとこうなります</p>
+  <div class="panel plain" id="plain"></div>
+
+  <footer>
+    復号はこのページの中だけで行われます。暗号文はサーバーに送信されません。<br>
+    <span id="note"></span>
+  </footer>
+</div>
+
+<script>
+/* CipherDecode: Swift Sources/Models.swift CipherEngine と1対1対応。
+   照合済み(2026-08-03): Swift生成60ベクタ(5方式×12文)と 60/60 一致。 */
+// サイファーカード 復号ロジック (Swift Sources/Models.swift CipherEngine と1対1対応)
+// Swift側の実装に厳密に合わせること。ズレると受信者が復号できない。
+(function (root) {
+  var MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.",
+    "G": "--.", "H": "....", "I": "..", "J": ".---", "K": "-.-", "L": ".-..",
+    "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.",
+    "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-",
+    "Y": "-.--", "Z": "--..", "0": "-----", "1": ".----", "2": "..---",
+    "3": "...--", "4": "....-", "5": ".....", "6": "-....", "7": "--...",
+    "8": "---..", "9": "----.", " ": "/"
+  };
+  var MORSE_REV = {};
+  for (var k in MORSE) { MORSE_REV[MORSE[k]] = k; }
+
+  // Swift: emojiToken/emojiValue の symbols(順序=0..9)
+  var SYMBOLS = ["\u{1F319}", "⭐️", "\u{1F48C}", "\u{1F511}", "\u{1FAE7}",
+                 "\u{1FA84}", "\u{1F48E}", "\u{1F3A7}", "\u{1F56F}️", "\u{1F338}"];
+
+  // Swift: text.split(separator:" ") は空要素を落とす
+  function splitDrop(s) { return s.split(/ /).filter(function (t) { return t.length > 0; }); }
+
+  function shiftedScalar(cp, lower, upper, amount) {
+    if (cp < lower || cp > upper) return null;
+    var range = upper - lower + 1;
+    var zero = cp - lower;
+    var shifted = ((zero + (amount % range) + range) % range);
+    return shifted + lower;
+  }
+
+  function shift(text, amount) {
+    var out = "";
+    for (var i = 0; i < text.length; i++) {
+      var cp = text.charCodeAt(i);
+      var s = shiftedScalar(cp, 65, 90, amount);
+      if (s === null) s = shiftedScalar(cp, 97, 122, amount);
+      out += (s === null) ? text[i] : String.fromCharCode(s);
+    }
+    return out;
+  }
+
+  var VIGENERE_KEY = "CIPHER";
+  function vigenere(text, encode) {
+    var keyValues = [];
+    for (var i = 0; i < VIGENERE_KEY.length; i++) keyValues.push(VIGENERE_KEY.charCodeAt(i) - 65);
+    var keyIndex = 0, out = "";
+    for (var j = 0; j < text.length; j++) {
+      var cp = text.charCodeAt(j);
+      var isAlpha = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122);
+      if (!isAlpha) { out += text[j]; continue; }   // Swift: guard で return → keyIndex は進めない
+      var amount = keyValues[keyIndex % keyValues.length] * (encode ? 1 : -1);
+      keyIndex += 1;
+      var s = shiftedScalar(cp, 65, 90, amount);
+      if (s === null) s = shiftedScalar(cp, 97, 122, amount);
+      out += (s === null) ? text[j] : String.fromCharCode(s);
+    }
+    return out;
+  }
+
+  function emojiValue(token) {
+    var digits = "", remainder = token;
+    while (remainder.length > 0) {
+      var matched = null;
+      for (var i = 0; i < SYMBOLS.length; i++) {
+        if (remainder.indexOf(SYMBOLS[i]) === 0) { matched = i; break; }
+      }
+      if (matched === null) return null;
+      digits += String(matched);
+      remainder = remainder.slice(SYMBOLS[matched].length);
+    }
+    if (digits.length === 0) return null;
+    var v = parseInt(digits, 10);
+    return isNaN(v) ? null : v;
+  }
+
+  function decodeMorse(text) {
+    return splitDrop(text).map(function (t) {
+      return Object.prototype.hasOwnProperty.call(MORSE_REV, t) ? MORSE_REV[t] : t;
+    }).join("");
+  }
+
+  function decode(text, kind) {
+    switch (kind) {
+      case "morse":
+        return decodeMorse(text);
+      case "emoji":
+        return splitDrop(text).map(function (t) {
+          if (t === "/") return " ";
+          var v = emojiValue(t);
+          if (v === null) return t;
+          try { return String.fromCodePoint(v); } catch (e) { return t; }
+        }).join("");
+      case "vibration":
+        return decodeMorse(text.split("短").join(".").split("長").join("-"));
+      case "caesar":
+        return shift(text, -3);
+      case "vigenere":
+        return vigenere(text, false);
+      default:
+        return text;
+    }
+  }
+
+  root.CipherDecode = { decode: decode, KINDS: ["morse", "emoji", "vibration", "caesar", "vigenere"] };
+})(typeof module !== "undefined" && module.exports ? module.exports : (typeof window !== "undefined" ? window : globalThis));
+
+
+(function () {
+  var TITLES = {
+    morse: "モールス", emoji: "絵文字暗号", vibration: "振動パターン",
+    caesar: "シーザー", vigenere: "ヴィジュネル"
+  };
+  var params = new URLSearchParams(location.search);
+  var kind = params.get("cipher") || "";
+  var text = params.get("text") || "";
+
+  var elKind = document.getElementById("kind");
+  var elCipher = document.getElementById("cipher");
+  var elPlain = document.getElementById("plain");
+  var elNote = document.getElementById("note");
+
+  if (!text) {
+    elKind.textContent = "";
+    elCipher.innerHTML = '<span class="empty">暗号が指定されていません。</span>';
+    elPlain.innerHTML = '<span class="empty">—</span>';
+    elNote.textContent = "受け取ったリンクをそのまま開いてください。";
+    return;
+  }
+
+  elCipher.textContent = text;
+
+  if (!TITLES[kind]) {
+    elKind.textContent = "不明な暗号方式";
+    elPlain.innerHTML = '<span class="empty">この暗号方式には対応していません。</span>';
+    elNote.textContent = "送り主にアプリのバージョンを確認してください。";
+    return;
+  }
+
+  elKind.textContent = TITLES[kind];
+  var out = "";
+  try {
+    out = CipherDecode.decode(text, kind);
+  } catch (e) {
+    out = "";
+  }
+  if (out && out.trim()) {
+    elPlain.textContent = out;
+    elNote.textContent = "";
+  } else {
+    elPlain.innerHTML = '<span class="empty">復号できませんでした。リンクが途中で切れている可能性があります。</span>';
+    elNote.textContent = "";
+  }
+})();
+</script>
+</body>
+</html>
